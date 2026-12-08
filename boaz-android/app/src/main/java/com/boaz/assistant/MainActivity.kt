@@ -122,7 +122,7 @@ private fun BoazHome(onActivate: () -> Unit, onDeactivate: () -> Unit) {
                 Spacer(Modifier.height(10.dp))
                 Text("PERSONAL INTELLIGENCE", color = Color(0xFFB6A47E), fontSize = 10.sp, letterSpacing = 3.sp)
                 Spacer(Modifier.height(42.dp))
-                Text("Good to see you.", color = Color.White, fontSize = 24.sp)
+                Text("Good to see you, Mark.", color = Color.White, fontSize = 24.sp)
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "Your assistant is taking shape.",
