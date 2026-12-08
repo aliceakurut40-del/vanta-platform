@@ -49,9 +49,13 @@ export default {
       return json(400, { error: "Your prompt must be between 3 and 4,000 characters." });
     }
 
-    const token = process.env.VERCEL_OIDC_TOKEN || process.env.AI_GATEWAY_API_KEY;
+    // Vercel injects the short-lived project OIDC token into this request header.
+    // A manually configured Gateway key remains an optional fallback.
+    const token = request.headers.get("x-vercel-oidc-token")
+      || process.env.VERCEL_OIDC_TOKEN
+      || process.env.AI_GATEWAY_API_KEY;
     if (!token) {
-      return json(503, { error: "Secure AI authentication is not available in this deployment yet." });
+      return json(503, { error: "Vercel has not supplied an AI Gateway identity to this function yet. Please try again after the deployment finishes." });
     }
 
     recent.push(now);
