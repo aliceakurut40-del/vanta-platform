@@ -1,4 +1,4 @@
-const MODEL = "gemini-3.1-flash-lite-image";
+const MODEL = "@cf/black-forest-labs/flux-1-schnell";
 const WINDOW_MS = 60 * 1000;
 const MAX_REQUESTS = 3;
 const recentRequests = new Map();
@@ -24,18 +24,20 @@ export default {
   async fetch(request) {
     const url = new URL(request.url);
     const enabled = process.env.VANTA_ENABLE_IMAGE_GENERATION === "true";
-    const hasKey = Boolean(process.env.GEMINI_API_KEY);
+    const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+    const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+    const configured = Boolean(accountId && apiToken);
 
     if (request.method === "GET") {
       return json(200, {
         ok: true,
         service: "VANTA image generation",
         model: MODEL,
-        enabled: enabled && hasKey,
+        enabled: enabled && configured,
         reason: !enabled
-          ? "Image generation is locked until the owner explicitly enables paid API usage."
-          : !hasKey
-            ? "GEMINI_API_KEY is not configured."
+          ? "Image generation is locked until the owner enables the Cloudflare free-tier integration."
+          : !configured
+            ? "Cloudflare account credentials are not configured in Vercel."
             : null
       });
     }
@@ -43,20 +45,14 @@ export default {
     if (request.method !== "POST") {
       return json(405, { error: "Use POST to generate an image." });
     }
-
     if (!sameOrigin(request, url)) {
       return json(403, { error: "This request did not come from the VANTA website." });
     }
-
     if (!enabled) {
-      return json(403, {
-        error: "Image generation is not activated. The owner must first approve possible API charges and enable it in Vercel."
-      });
+      return json(403, { error: "Image generation is locked until the owner enables the Cloudflare integration." });
     }
-
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return json(503, { error: "The Gemini API key is missing from Vercel environment variables." });
+    if (!configured) {
+      return json(503, { error: "Cloudflare credentials are missing from Vercel environment variables." });
     }
 
     const ip = (request.headers.get("x-forwarded-for") || "unknown").split(",")[0].trim();
@@ -77,7 +73,7 @@ export default {
 
     const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
     if (body.consent !== true) {
-      return json(400, { error: "Please confirm the image-generation data and cost notice." });
+      return json(400, { error: "Please confirm the image data-use notice." });
     }
     if (prompt.length < 8 || prompt.length > 2000) {
       return json(400, { error: "Your image description must be between 8 and 2,000 characters." });
@@ -88,55 +84,65 @@ export default {
 
     try {
       const upstream = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${MODEL}`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ text: prompt }] }],
-            generationConfig: {
-              responseModalities: ["TEXT", "IMAGE"],
-              imageConfig: { aspectRatio: "1:1", imageSize: "1K" }
-            }
-          }),
+          headers: {
+            "Authorization": `Bearer ${apiToken}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ prompt, steps: 4 }),
           signal: AbortSignal.timeout(90000)
         }
       );
 
       if (!upstream.ok) {
-        const detail = (await upstream.text()).slice(0, 500);
-        console.error("VANTA Gemini image API error", upstream.status, detail);
-        if (upstream.status === 429) {
-          return json(503, { error: "Google's image service is busy or the API quota has been reached. Please try again later." });
-        }
+        const detail = (await upstream.text()).slice(0, 400);
+        console.error("VANTA Cloudflare image API error", upstream.status, detail);
         if (upstream.status === 401 || upstream.status === 403) {
-          return json(503, { error: "Google rejected the API key or this model is not enabled for the key." });
+          return json(503, { error: "Cloudflare rejected the API token or it lacks Workers AI permissions." });
         }
-        return json(502, { error: `Google image generation returned HTTP ${upstream.status}. Please check the Gemini API project and billing settings.` });
+        if (upstream.status === 429) {
+          return json(429, { error: "The Cloudflare daily free allowance or request limit has been reached. Try again after the daily reset." });
+        }
+        return json(502, { error: `Cloudflare image generation returned HTTP ${upstream.status}.` });
       }
 
-      const data = await upstream.json();
-      const parts = data?.candidates?.flatMap(candidate => candidate?.content?.parts || []) || [];
-      const imagePart = parts.find(part => part?.inlineData?.data && part?.inlineData?.mimeType);
-      if (!imagePart) {
-        const message = parts.find(part => typeof part?.text === "string")?.text;
-        return json(502, {
-          error: message || "The image model returned no image. Please revise the description and try again."
-        });
+      const contentType = upstream.headers.get("content-type") || "";
+      let imageBase64 = "";
+      let mimeType = "image/jpeg";
+
+      if (contentType.includes("application/json")) {
+        const data = await upstream.json();
+        imageBase64 = data?.result?.image || data?.image || "";
+        if (data?.success === false) {
+          return json(502, { error: "Cloudflare could not generate this image. Please revise the prompt." });
+        }
+      } else if (contentType.startsWith("image/")) {
+        const bytes = new Uint8Array(await upstream.arrayBuffer());
+        let binary = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        }
+        imageBase64 = btoa(binary);
+        mimeType = contentType.split(";")[0];
+      }
+
+      if (!imageBase64) {
+        return json(502, { error: "Cloudflare returned no image. Please try again." });
       }
 
       return json(200, {
-        image: `data:${imagePart.inlineData.mimeType};base64,${imagePart.inlineData.data}`,
-        model: MODEL,
-        text: parts.find(part => typeof part?.text === "string")?.text || null
+        image: `data:${mimeType};base64,${imageBase64}`,
+        model: MODEL
       });
     } catch (error) {
-      console.error("VANTA image generation failed", error?.name || "Error");
+      console.error("VANTA Cloudflare image generation failed", error?.name || "Error");
       const timedOut = error?.name === "TimeoutError" || error?.name === "AbortError";
       return json(502, {
         error: timedOut
           ? "Image generation took too long. Please try again."
-          : "VANTA could not reach Google's image service. Please try again later."
+          : "VANTA could not reach Cloudflare's image service. Please try again later."
       });
     }
   }
