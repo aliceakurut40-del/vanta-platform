@@ -88,12 +88,34 @@ const $=id=>document.getElementById(id);
 function save(){try{localStorage.setItem(KEY,JSON.stringify(data))}catch(e){} render()}
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function go(view){document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active',v.id===view));document.querySelectorAll('.nav button[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===view));$('crumb').textContent='Workspace / '+({overview:'Overview',projects:'My projects',studio:'Creative Studio',tasks:'Tasks',about:'About VANTA'}[view]||'Overview');$('sidebar').classList.remove('open');window.scrollTo(0,0)}
-document.addEventListener('click',e=>{
-  const nav=e.target.closest('[data-view]');
-  if(nav){e.preventDefault();go(nav.dataset.view);return}
-  const jump=e.target.closest('[data-go]');
-  if(jump){e.preventDefault();go(jump.dataset.go);return}
-  if(e.target.closest('#menuBtn')){$('sidebar').classList.toggle('open')}
+// Use direct, explicit handlers for the mobile menu and workspace navigation.
+const menuButton=$('menuBtn');
+const sidebar=$('sidebar');
+if(menuButton&&sidebar){
+  menuButton.type='button';
+  menuButton.setAttribute('aria-controls','sidebar');
+  menuButton.setAttribute('aria-expanded','false');
+  menuButton.addEventListener('click',e=>{
+    e.preventDefault();
+    e.stopPropagation();
+    const isOpen=sidebar.classList.toggle('open');
+    menuButton.setAttribute('aria-expanded',String(isOpen));
+  });
+}
+document.querySelectorAll('.nav button[data-view]').forEach(button=>{
+  button.type='button';
+  button.addEventListener('click',e=>{
+    e.preventDefault();
+    go(button.dataset.view);
+    if(menuButton)menuButton.setAttribute('aria-expanded','false');
+  });
+});
+document.querySelectorAll('[data-go]').forEach(button=>{
+  button.addEventListener('click',e=>{
+    e.preventDefault();
+    go(button.dataset.go);
+    if(menuButton)menuButton.setAttribute('aria-expanded','false');
+  });
 });
 function projectCard(p){return '<article class="project"><div class="picon">◇</div><h3>'+esc(p.name)+'</h3><p>'+esc(p.desc||'A new idea taking shape.')+'</p><small>CREATED '+new Date(p.created).toLocaleDateString()+'</small></article>'}
 function taskMarkup(t){return '<label class="task '+(t.done?'done':'')+'"><input type="checkbox" data-task="'+t.id+'" '+(t.done?'checked':'')+'><span>'+esc(t.text)+'</span><button type="button" data-delete="'+t.id+'" aria-label="Delete task">×</button></label>'}
